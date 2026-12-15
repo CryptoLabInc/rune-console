@@ -20,13 +20,15 @@ import (
 )
 
 type updateOptions struct {
-	version    string
-	archive    string
-	checksums  string
-	check      bool
-	dryRun     bool
-	backupDir  string
-	binaryPath string
+	version       string
+	archive       string
+	checksums     string
+	signature     string
+	allowUnsigned bool
+	check         bool
+	dryRun        bool
+	backupDir     string
+	binaryPath    string
 }
 
 type updateCommandRunner func(context.Context, io.Writer, updateOptions) error
@@ -51,12 +53,17 @@ func newUpdateCmdWithRunner(runner updateCommandRunner) *cobra.Command {
 			if offlineCount > 0 && (opts.archive == "" || opts.checksums == "" || opts.version == "") {
 				return errors.New("offline update requires --archive, --checksums, and --version together")
 			}
+			if opts.signature != "" && offlineCount == 0 {
+				return errors.New("--signature is only valid with an offline update (--archive and --checksums)")
+			}
 			return runner(cmd.Context(), cmd.OutOrStdout(), opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.version, "version", "", "Release tag to install (default: latest)")
 	cmd.Flags().StringVar(&opts.archive, "archive", "", "Offline release archive (.tar.gz)")
 	cmd.Flags().StringVar(&opts.checksums, "checksums", "", "Offline SHA256SUMS file")
+	cmd.Flags().StringVar(&opts.signature, "signature", "", "Offline SHA256SUMS signature (default: <checksums>.sig)")
+	cmd.Flags().BoolVar(&opts.allowUnsigned, "allow-unsigned", false, "Proceed when SHA256SUMS has no signature (development only; an invalid signature still fails)")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Verify the target release without changing the service")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Alias for --check")
 	cmd.Flags().StringVar(&opts.backupDir, "backup-dir", updater.DefaultBackupDir, "Private directory for durable-state backups")
@@ -104,17 +111,7 @@ func runUpdate(ctx context.Context, output io.Writer, opts updateOptions) error 
 		}
 	}
 
-	var source updater.ReleaseSource
-	if opts.archive != "" || opts.checksums != "" {
-		source = updater.LocalSource{
-			ArchivePath:   opts.archive,
-			ChecksumsPath: opts.checksums,
-			Version:       opts.version,
-		}
-	} else {
-		source = updater.GitHubSource{}
-	}
-
+	source := updateReleaseSource(opts)
 	statePaths := durableStatePaths(cfg)
 	health := updater.HealthProbe{}
 	if cfg.Server.Console.Enabled {
@@ -130,6 +127,10 @@ func runUpdate(ctx context.Context, output io.Writer, opts updateOptions) error 
 		Health:   health,
 		Locker:   updater.FileLocker{Path: filepath.Join(opts.backupDir, "update.lock")},
 		Verifier: updater.BuildInfoVerifier{},
+		// The web update agent never sets allowUnsigned, so browser-initiated
+		// updates always require a valid signature.
+		AllowUnsigned: opts.allowUnsigned,
+		Warn:          func(msg string) { fmt.Fprintln(os.Stderr, msg) },
 	}
 	result, err := engine.Run(ctx, updater.Request{
 		CurrentVersion:   buildVersion,
@@ -158,6 +159,18 @@ func runUpdate(ctx context.Context, output io.Writer, opts updateOptions) error 
 		return errors.New("update finished without a terminal result")
 	}
 	return nil
+}
+
+func updateReleaseSource(opts updateOptions) updater.ReleaseSource {
+	if opts.archive != "" || opts.checksums != "" {
+		return updater.LocalSource{
+			ArchivePath:   opts.archive,
+			ChecksumsPath: opts.checksums,
+			SignaturePath: opts.signature,
+			Version:       opts.version,
+		}
+	}
+	return updater.GitHubSource{}
 }
 
 func durableStatePaths(cfg *server.Config) []string {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/CryptoLabInc/rune-console/internal/server"
+	"github.com/CryptoLabInc/rune-console/internal/updater"
 )
 
 func TestUpdateCommandRequiresCompleteOfflineInputs(t *testing.T) {
@@ -37,7 +38,9 @@ func TestUpdateCommandPassesSafeFlags(t *testing.T) {
 	cmd.SetArgs([]string{
 		"--archive", "/media/release.tar.gz",
 		"--checksums", "/media/SHA256SUMS",
+		"--signature", "/media/SHA256SUMS.sig",
 		"--version", "v1.1.0",
+		"--allow-unsigned",
 		"--dry-run",
 		"--backup-dir", "/safe/backups",
 		"--binary-path", "/custom/bin/runeconsole",
@@ -46,14 +49,38 @@ func TestUpdateCommandPassesSafeFlags(t *testing.T) {
 		t.Fatalf("Execute: %v", err)
 	}
 	want := updateOptions{
-		archive: "/media/release.tar.gz", checksums: "/media/SHA256SUMS", version: "v1.1.0",
-		dryRun: true, backupDir: "/safe/backups", binaryPath: "/custom/bin/runeconsole",
+		archive: "/media/release.tar.gz", checksums: "/media/SHA256SUMS", signature: "/media/SHA256SUMS.sig",
+		version: "v1.1.0", allowUnsigned: true, dryRun: true, backupDir: "/safe/backups", binaryPath: "/custom/bin/runeconsole",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %+v, want %+v", got, want)
 	}
 	if cmd.Flags().Lookup("force") != nil {
 		t.Fatal("update command unexpectedly exposes --force")
+	}
+}
+
+func TestUpdateCommandRejectsSignatureWithoutOfflineInputs(t *testing.T) {
+	t.Parallel()
+	cmd := newUpdateCmdWithRunner(func(context.Context, io.Writer, updateOptions) error {
+		t.Fatal("runner called")
+		return nil
+	})
+	cmd.SetArgs([]string{"--signature", "/media/SHA256SUMS.sig"})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--signature") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestUpdateReleaseSourceCarriesOfflineSignature(t *testing.T) {
+	t.Parallel()
+	got := updateReleaseSource(updateOptions{archive: "/a.tar.gz", checksums: "/SHA256SUMS", signature: "/SHA256SUMS.sig", version: "v1.1.0"})
+	want := updater.LocalSource{ArchivePath: "/a.tar.gz", ChecksumsPath: "/SHA256SUMS", SignaturePath: "/SHA256SUMS.sig", Version: "v1.1.0"}
+	if got != updater.ReleaseSource(want) {
+		t.Fatalf("source = %+v, want %+v", got, want)
+	}
+	if _, ok := updateReleaseSource(updateOptions{version: "v1.1.0"}).(updater.GitHubSource); !ok {
+		t.Fatal("connected update must use the GitHub source")
 	}
 }
 
