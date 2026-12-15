@@ -34,7 +34,9 @@
 #
 # Dev/testing env vars (set by scripts/install-dev.sh):
 #   RUNECONSOLE_LOCAL_BINARY    Path to local binary; skips download + checksum verify
-#   RUNECONSOLE_SKIP_VERIFY     Set to 1 to skip checksum verification (dev only)
+#   RUNECONSOLE_SKIP_VERIFY     Set to 1 to skip checksum and signature verification (dev only)
+#   RUNECONSOLE_ALLOW_UNSIGNED  Set to 1 to continue when a release has no SHA256SUMS.sig
+#                               (dev only; an invalid signature still fails)
 #   RUNECONSOLE_INSTALL_PREFIX  Override /opt/runeconsole (default)
 #   RUNECONSOLE_BINARY_PATH     Override /usr/local/bin/runeconsole (default)
 #   RUNECONSOLE_SKIP_SERVICE    Set to 1 to skip systemd/launchd installation
@@ -53,6 +55,7 @@ DEFAULT_INSTALL_DIR_CSP_FMT="%s/rune-console-%s"
 INSTALL_PREFIX="${RUNECONSOLE_INSTALL_PREFIX:-/opt/runeconsole}"
 BINARY_DEST="${RUNECONSOLE_BINARY_PATH:-/usr/local/bin/runeconsole}"
 SKIP_VERIFY="${RUNECONSOLE_SKIP_VERIFY:-0}"
+ALLOW_UNSIGNED="${RUNECONSOLE_ALLOW_UNSIGNED:-0}"
 LOCAL_BINARY="${RUNECONSOLE_LOCAL_BINARY:-}"
 SKIP_SERVICE="${RUNECONSOLE_SKIP_SERVICE:-0}"
 
@@ -66,6 +69,12 @@ UPDATE_REQUEST_PATH="${UPDATE_INBOX_DIR}/request"
 UPDATE_STATUS_PATH="${UPDATE_STATE_DIR}/status.json"
 UPDATE_CAPABILITY_PATH="${UPDATE_STATE_DIR}/enabled"
 UPDATE_BACKUP_DIR=/var/backups/runeconsole
+
+# Release signing public keys (ECDSA P-384, SPKI PEM). This must hold exactly
+# the PEM blocks of release-keys.pem; a Go test enforces that. The installer is
+# usually piped from curl, so it cannot read that file from a checkout.
+RELEASE_KEYS_PEM='
+'
 
 TARGET="${RUNECONSOLE_TARGET:-}"
 INSTALL_DIR_CSP="${RUNECONSOLE_INSTALL_DIR:-}"
@@ -947,9 +956,59 @@ _curl_retry() {
   die "Failed to download: ${url}"
 }
 
+# Downloads an optional file. Returns 0 when saved, 1 on HTTP 404, and dies
+# on any other failure after retries.
+_curl_optional() {
+  local url=$1 dest=$2 i code
+  for i in 1 2 3; do
+    code=$(curl -sSL --connect-timeout 15 -o "$dest" -w '%{http_code}' "$url") || code=000
+    case "$code" in
+      200) return 0 ;;
+      404) rm -f "$dest"; return 1 ;;
+    esac
+    warn "Download attempt ${i} failed for $(basename "$url") (HTTP ${code}). Retrying in 5s..."
+    sleep 5
+  done
+  die "Failed to download: ${url}"
+}
+
+# Verifies a DER ECDSA/SHA-384 signature (openssl dgst -sha384 -sign) over
+# file against each built-in release key. Any one key may verify it.
+_signature_verify() {
+  local file=$1 sig=$2 keys_dir key count
+  keys_dir=$(mktemp -d)
+  printf '%s\n' "$RELEASE_KEYS_PEM" | awk -v dir="$keys_dir" '
+    /^-----BEGIN PUBLIC KEY-----$/ { n++; out = dir "/key-" n ".pem" }
+    out != "" { print > out }
+    /^-----END PUBLIC KEY-----$/ { close(out); out = "" }
+  '
+  count=0
+  for key in "$keys_dir"/key-*.pem; do
+    [[ -f "$key" ]] || continue
+    count=$((count + 1))
+    if openssl dgst -sha384 -verify "$key" -signature "$sig" "$file" >/dev/null 2>&1; then
+      rm -rf "$keys_dir"
+      return 0
+    fi
+  done
+  rm -rf "$keys_dir"
+  [[ "$count" -gt 0 ]] || die "Cannot verify $(basename "$file"): no release signing key built in."
+  return 1
+}
+
 _checksum_verify() {
-  local sums_file=$1 archive=$2 archive_name line
+  local sums_file=$1 archive=$2 sig_url=$3 archive_name line sig_file
   archive_name=$(basename "$archive")
+  sig_file="${sums_file}.sig"
+  if _curl_optional "$sig_url" "$sig_file"; then
+    _signature_verify "$sums_file" "$sig_file" \
+      || die "SHA256SUMS signature mismatch: ${sig_url}"
+    success "SHA256SUMS signature verified."
+  elif [[ "$ALLOW_UNSIGNED" -eq 1 ]]; then
+    warn "RUNECONSOLE_ALLOW_UNSIGNED=1: SHA256SUMS signature missing (${sig_url}); continuing unsigned (development only)."
+  else
+    die "SHA256SUMS signature missing: ${sig_url}"
+  fi
   line=$(grep -F "$archive_name" "$sums_file") \
     || die "Archive '${archive_name}' not found in SHA256SUMS."
   (
@@ -981,10 +1040,10 @@ download_and_verify() {
   _curl_retry "${base_url}/SHA256SUMS"  "$SCRATCH/SHA256SUMS"
 
   if [[ "$SKIP_VERIFY" -eq 1 ]]; then
-    warn "SKIP_VERIFY=1: skipping checksum verification (development only)."
+    warn "SKIP_VERIFY=1: skipping checksum and signature verification (development only)."
   else
     info "Verifying checksum..."
-    _checksum_verify "$SCRATCH/SHA256SUMS" "$SCRATCH/${archive}"
+    _checksum_verify "$SCRATCH/SHA256SUMS" "$SCRATCH/${archive}" "${base_url}/SHA256SUMS.sig"
     success "Checksum verified."
   fi
 
