@@ -2,8 +2,9 @@ name: Release Binaries
 
 on:
   push:
-    # A tag starts the build. The release is created only after every archive
-    # and SHA256SUMS are ready, so an asset-less release never becomes latest.
+    # A tag starts the build. The release is created as a draft with every
+    # archive and SHA256SUMS, signed in the release-signing environment, and
+    # published only after SHA256SUMS.sig is attached.
     tags: ["v*"]
   workflow_dispatch:
     # Manual runs build and verify artifacts, but never publish a release.
@@ -164,12 +165,15 @@ jobs:
           path: ${{ steps.meta.outputs.archive }}
           retention-days: 7
 
-  publish:
-    name: Publish
+  draft:
+    name: Create draft release
     runs-on: ubuntu-latest
     needs: build
     permissions:
       contents: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sums_sha256: ${{ steps.sums.outputs.sha256 }}
 
     steps:
       - uses: actions/checkout@v4
@@ -197,10 +201,13 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Generate SHA256SUMS
+        id: sums
         working-directory: dist/
         run: |
           LC_ALL=C sha256sum runeconsole_*.tar.gz | LC_ALL=C sort > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 3
+          # The sign job signs only this exact file.
+          echo "sha256=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Verify tag commit
         if: github.event_name == 'push'
@@ -215,7 +222,7 @@ jobs:
             exit 1
           fi
 
-      - name: Publish GitHub Release
+      - name: Create draft GitHub Release
         if: github.event_name == 'push'
         working-directory: dist/
         env:
@@ -227,6 +234,7 @@ jobs:
           if [[ "$VERSION" == *-* ]]; then
             release_flags+=(--prerelease)
           fi
+          # Refuse any existing release for this tag, draft or published.
           if gh release view "$VERSION" --repo "$REPOSITORY" >/dev/null 2>&1; then
             echo "release ${VERSION} already exists; refusing to overwrite it" >&2
             exit 1
@@ -235,12 +243,133 @@ jobs:
           if [[ "$VERSION" == v1.0.0 ]]; then
             notes=(--notes "First production release of Rune Console.")
           fi
-          # gh creates a draft internally, uploads every supplied asset, and
-          # publishes only after all uploads succeed.
+          # The release stays a draft until the sign job has uploaded
+          # SHA256SUMS.sig; the publish job then makes it public.
           gh release create "$VERSION" \
             *.tar.gz SHA256SUMS \
+            --draft \
             --verify-tag \
             --title "$VERSION" \
             "${notes[@]}" \
             "${release_flags[@]}" \
             --repo "$REPOSITORY"
+
+  sign:
+    name: Sign SHA256SUMS
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: draft
+    environment: release-signing
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign and upload SHA256SUMS.sig
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.draft.outputs.version }}
+          SUMS_SHA256: ${{ needs.draft.outputs.sums_sha256 }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          cleanup() {
+            if [[ -f "$work/signing-key.pem" ]]; then
+              shred -u "$work/signing-key.pem" 2>/dev/null || rm -f "$work/signing-key.pem"
+            fi
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+
+          if [[ "$(gh release view "$VERSION" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "release ${VERSION} is not a draft; refusing to sign it" >&2
+            exit 1
+          fi
+          assets=$(gh release view "$VERSION" --repo "$REPOSITORY" --json assets --jq '.assets[].name')
+          if grep -qx 'SHA256SUMS.sig' <<< "$assets"; then
+            echo "release ${VERSION} already has SHA256SUMS.sig; refusing to replace it" >&2
+            exit 1
+          fi
+          mkdir "$work/assets"
+          gh release download "$VERSION" --repo "$REPOSITORY" --dir "$work/assets" \
+            --pattern SHA256SUMS --pattern 'runeconsole_*.tar.gz'
+          # Sign only the SHA256SUMS produced by this run, and only if it
+          # matches the archives attached to the draft.
+          if [[ "$(sha256sum "$work/assets/SHA256SUMS" | cut -d' ' -f1)" != "$SUMS_SHA256" ]]; then
+            echo "draft SHA256SUMS differs from the one this workflow generated" >&2
+            exit 1
+          fi
+          (cd "$work/assets" && sha256sum --check --strict SHA256SUMS)
+
+          if [[ -z "${RELEASE_SIGNING_KEY:-}" ]]; then
+            echo "RELEASE_SIGNING_KEY is not available to this job" >&2
+            exit 1
+          fi
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$work/signing-key.pem"
+          chmod 600 "$work/signing-key.pem"
+          files=(SHA256SUMS)
+          for file in "${files[@]}"; do
+            openssl dgst -sha384 -sign "$work/signing-key.pem" \
+              -out "$work/assets/${file}.sig" "$work/assets/${file}"
+          done
+          shred -u "$work/signing-key.pem" 2>/dev/null || rm -f "$work/signing-key.pem"
+
+          # Self-check: each signature must verify against a key committed in
+          # release-keys.pem, the same keys clients trust.
+          mkdir "$work/keys"
+          awk -v dir="$work/keys" '
+            /^-----BEGIN PUBLIC KEY-----$/ { n++; out = dir "/key-" n ".pem" }
+            out != "" { print > out }
+            /^-----END PUBLIC KEY-----$/ { close(out); out = "" }
+          ' release-keys.pem
+          for file in "${files[@]}"; do
+            verified=false
+            for key in "$work"/keys/key-*.pem; do
+              [[ -f "$key" ]] || continue
+              if openssl dgst -sha384 -verify "$key" \
+                -signature "$work/assets/${file}.sig" "$work/assets/${file}" >/dev/null 2>&1; then
+                verified=true
+                break
+              fi
+            done
+            if [[ "$verified" != true ]]; then
+              echo "${file}.sig does not verify against any key in release-keys.pem" >&2
+              exit 1
+            fi
+          done
+
+          for file in "${files[@]}"; do
+            gh release upload "$VERSION" "$work/assets/${file}.sig" --repo "$REPOSITORY"
+          done
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    needs: [draft, sign]
+    permissions:
+      contents: write
+
+    steps:
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.draft.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh release view "$VERSION" --repo "$REPOSITORY" --json isDraft --jq .isDraft)" != true ]]; then
+            echo "release ${VERSION} is already published; refusing to modify it" >&2
+            exit 1
+          fi
+          assets=$(gh release view "$VERSION" --repo "$REPOSITORY" --json assets --jq '.assets[].name')
+          if ! grep -qx 'SHA256SUMS.sig' <<< "$assets"; then
+            echo "release ${VERSION} has no SHA256SUMS.sig; refusing to publish" >&2
+            exit 1
+          fi
+          # The prerelease flag was set when the draft was created.
+          gh release edit "$VERSION" --draft=false --repo "$REPOSITORY"
