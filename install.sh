@@ -1168,13 +1168,19 @@ generate_tls_certs() {
   printf 'IP.1  = 127.0.0.1\n'                       >> "$tmpconf"
   [[ -n "$public_ip" ]] && printf 'IP.2  = %s\n' "$public_ip" >> "$tmpconf"
 
-  openssl genrsa -out "${cert_dir}/ca.key" 4096 2>/dev/null
+  # ECDSA P-384 keys with a named curve (LibreSSL otherwise writes explicit
+  # parameters, which OpenSSL 3 and Go reject), signed with SHA-384.
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+    -pkeyopt ec_param_enc:named_curve \
+    -out "${cert_dir}/ca.key" 2>/dev/null
   openssl req -new -x509 \
     -key "${cert_dir}/ca.key" \
     -out "${cert_dir}/ca.pem" \
-    -days 3650 -subj "/CN=Rune-Console CA" -sha256 2>/dev/null
+    -days 3650 -subj "/CN=Rune-Console CA" -sha384 2>/dev/null
 
-  openssl genrsa -out "${cert_dir}/server.key" 2048 2>/dev/null
+  openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+    -pkeyopt ec_param_enc:named_curve \
+    -out "${cert_dir}/server.key" 2>/dev/null
   local csr="${cert_dir}/server.csr"
   openssl req -new \
     -key "${cert_dir}/server.key" -out "$csr" -config "$tmpconf" 2>/dev/null
@@ -1182,7 +1188,7 @@ generate_tls_certs() {
     -in "$csr" \
     -CA "${cert_dir}/ca.pem" -CAkey "${cert_dir}/ca.key" -CAcreateserial \
     -out "${cert_dir}/server.pem" \
-    -days 825 -sha256 -extfile "$tmpconf" -extensions v3_req 2>/dev/null
+    -days 825 -sha384 -extfile "$tmpconf" -extensions v3_req 2>/dev/null
 
   rm -f "$tmpconf" "$csr" "${cert_dir}/ca.srl"
 
