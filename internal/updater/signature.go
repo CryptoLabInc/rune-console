@@ -8,6 +8,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	runeconsole "github.com/CryptoLabInc/rune-console"
 )
 
 // maxSignatureBytes bounds a detached signature read. A DER ECDSA P-384
@@ -64,4 +69,82 @@ func verifyReleaseSignature(keysPEM, body, sig []byte) error {
 		}
 	}
 	return errors.New("signature mismatch")
+}
+
+// stageSignedChecksums reads SHA256SUMS once, verifies its detached signature,
+// and writes the verified bytes to a private directory. The archive is then
+// checked against that copy, so the source file cannot change in between.
+func (e *Engine) stageSignedChecksums(release Release) (string, string, error) {
+	body, err := readLimitedRegularFile(release.ChecksumsPath, maxMetadataBytes)
+	if err != nil {
+		return "", "", fmt.Errorf("read SHA256SUMS: %w", err)
+	}
+	origin := release.SignatureOrigin
+	if origin == "" {
+		origin = release.SignaturePath
+	}
+	if release.SignaturePath == "" {
+		if !e.AllowUnsigned {
+			return "", "", fmt.Errorf("SHA256SUMS signature missing: %s", origin)
+		}
+		e.warn(fmt.Sprintf("WARNING: SHA256SUMS signature missing (%s); installing an unsigned release because unsigned releases were explicitly allowed", origin))
+	} else {
+		sig, err := readLimitedRegularFile(release.SignaturePath, maxSignatureBytes)
+		if err != nil {
+			return "", "", fmt.Errorf("read SHA256SUMS signature %s: %w", origin, err)
+		}
+		keys := e.releaseKeysPEM
+		if keys == nil {
+			keys = runeconsole.ReleaseKeysPEM
+		}
+		if err := verifyReleaseSignature(keys, body, sig); err != nil {
+			return "", "", fmt.Errorf("verify SHA256SUMS signature %s: %w", origin, err)
+		}
+	}
+
+	dir, err := os.MkdirTemp("", "runeconsole-sums-")
+	if err != nil {
+		return "", "", errors.New("create private checksum workspace failed")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		removePrivateTree(dir)
+		return "", "", errors.New("secure checksum workspace failed")
+	}
+	path := filepath.Join(dir, "SHA256SUMS")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		removePrivateTree(dir)
+		return "", "", errors.New("stage verified SHA256SUMS failed")
+	}
+	return dir, path, nil
+}
+
+func (e *Engine) warn(msg string) {
+	if e.Warn != nil {
+		e.Warn(msg)
+		return
+	}
+	fmt.Fprintln(os.Stderr, msg)
+}
+
+func readLimitedRegularFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("file exceeds size limit")
+	}
+	return data, nil
 }
