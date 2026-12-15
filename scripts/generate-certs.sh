@@ -35,8 +35,10 @@ fi
 
 mkdir -p "$OUTPUT_DIR"
 
-echo "==> Generating CA key (4096-bit)..."
-openssl genrsa -out "$OUTPUT_DIR/ca.key" 4096 2>/dev/null
+echo "==> Generating CA key (ECDSA P-384)..."
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+    -pkeyopt ec_param_enc:named_curve \
+    -out "$OUTPUT_DIR/ca.key" 2>/dev/null
 
 echo "==> Generating CA certificate..."
 openssl req -new -x509 \
@@ -44,10 +46,12 @@ openssl req -new -x509 \
     -out "$OUTPUT_DIR/ca.pem" \
     -days "$CA_DAYS" \
     -subj "/CN=Rune-Console CA" \
-    -sha256
+    -sha384
 
-echo "==> Generating server key (2048-bit)..."
-openssl genrsa -out "$OUTPUT_DIR/server.key" 2048 2>/dev/null
+echo "==> Generating server key (ECDSA P-384)..."
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
+    -pkeyopt ec_param_enc:named_curve \
+    -out "$OUTPUT_DIR/server.key" 2>/dev/null
 
 echo "==> Generating server certificate..."
 # Create temporary config for SAN
@@ -85,7 +89,7 @@ openssl x509 -req \
     -CAcreateserial \
     -out "$OUTPUT_DIR/server.pem" \
     -days "$SERVER_DAYS" \
-    -sha256 \
+    -sha384 \
     -extfile "$TMPCONF" \
     -extensions v3_req \
     2>/dev/null
