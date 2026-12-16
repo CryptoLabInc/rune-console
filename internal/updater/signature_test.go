@@ -133,13 +133,15 @@ func TestVerifyReleaseSignature(t *testing.T) {
 	}
 }
 
-func TestBuiltInReleaseKeysFileParsesOrIsEmpty(t *testing.T) {
+func TestBuiltInReleaseKeysFile(t *testing.T) {
 	t.Parallel()
-	// The committed file is either comment-only (verification fails closed)
-	// or contains only valid P-384 keys.
-	_, err := parseReleaseKeys(runeconsole.ReleaseKeysPEM)
-	if err != nil && !strings.Contains(err.Error(), "no release signing key built in") {
+	// The committed file must hold the primary and backup keys.
+	keys, err := parseReleaseKeys(runeconsole.ReleaseKeysPEM)
+	if err != nil {
 		t.Fatalf("built-in release-keys.pem is invalid: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("built-in release-keys.pem holds %d keys, want 2 (primary and backup)", len(keys))
 	}
 }
 

@@ -74,6 +74,16 @@ UPDATE_BACKUP_DIR=/var/backups/runeconsole
 # the PEM blocks of release-keys.pem; a Go test enforces that. The installer is
 # usually piped from curl, so it cannot read that file from a checkout.
 RELEASE_KEYS_PEM='
+-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAE+S0ds+E6Jqsf0Tj/6zEBW0GU9MfX10eB
+N44/cnwsPtxu7vr/7lMNyc+lofx43Iy/EK8WtG/cizUZxOoSNZHpgI3sV73HARbB
+2kBGtenMPxsBtJZDyFLXiPZ2Kz6/8Ck6
+-----END PUBLIC KEY-----
+-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEZN8Ilm6gzuaZGxSeTZNIVuJNPPTrXkbV
+NPh418U3UgWk+2HQUxNsWPCLefFXOHIK7dbptcdgDtfXWCOTxVuEgb4KYz70/p9+
+hVpq26T7Eu05jtrPzCTZ1wqn2ajxhc5S
+-----END PUBLIC KEY-----
 '
 
 TARGET="${RUNECONSOLE_TARGET:-}"
