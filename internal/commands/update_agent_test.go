@@ -73,7 +73,7 @@ func TestUpdateAgentRevalidatesAndRunsPinnedRelease(t *testing.T) {
 	if gotOptions.version != request.TargetVersion || gotOptions.backupDir != updater.DefaultBackupDir {
 		t.Fatalf("update options = %+v", gotOptions)
 	}
-	if gotOptions.archive != "" || gotOptions.checksums != "" || gotOptions.check || gotOptions.dryRun || gotOptions.binaryPath != "" {
+	if gotOptions.archive != "" || gotOptions.checksums != "" || gotOptions.signature != "" || gotOptions.allowUnsigned || gotOptions.check || gotOptions.dryRun || gotOptions.binaryPath != "" {
 		t.Fatalf("web agent received unsafe update options: %+v", gotOptions)
 	}
 	if len(statuses) != 2 {

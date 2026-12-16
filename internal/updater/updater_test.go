@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -228,7 +229,7 @@ func TestConfigChangeDuringReleasePreparationAbortsAndRecoversOriginalService(t 
 		}
 		return release, err
 	})
-	engine := &Engine{Source: source, Service: service, Health: health, Locker: &fakeLocker{events: &events}, Verifier: scriptVerifier{}}
+	engine := &Engine{Source: source, Service: service, Health: health, Locker: &fakeLocker{events: &events}, Verifier: scriptVerifier{}, releaseKeysPEM: env.keysPEM}
 	request := env.request(false)
 	request.ImmutablePaths = []string{config}
 	_, err := engine.Run(context.Background(), request)
@@ -634,6 +635,8 @@ type updateTestEnvironment struct {
 	keysLink   string
 	statePaths []string
 	source     LocalSource
+	signingKey *ecdsa.PrivateKey
+	keysPEM    []byte
 }
 
 func newUpdateTestEnvironment(t *testing.T, candidateVersion string) *updateTestEnvironment {
@@ -680,6 +683,9 @@ func newUpdateTestEnvironment(t *testing.T, candidateVersion string) *updateTest
 	writeFile(t, filepath.Join(env.realKeys, "private.key"), []byte("secret-key"), 0o600)
 	env.statePaths = paths
 	archive, sums := makeRelease(t, root, candidateVersion)
+	env.signingKey = newTestSigningKey(t)
+	env.keysPEM = publicKeyPEM(t, &env.signingKey.PublicKey)
+	writeFile(t, sums+".sig", signTestBody(t, env.signingKey, []byte(readFile(t, sums))), 0o600)
 	env.source = LocalSource{ArchivePath: archive, ChecksumsPath: sums, Version: candidateVersion}
 	return env
 }
@@ -700,7 +706,7 @@ func (e *updateTestEnvironment) request(check bool) Request {
 }
 
 func testEngine(env *updateTestEnvironment, service Service, health HealthChecker, lock Locker, verifier CandidateVerifier) *Engine {
-	return &Engine{Source: env.source, Service: service, Health: health, Locker: lock, Verifier: verifier}
+	return &Engine{Source: env.source, Service: service, Health: health, Locker: lock, Verifier: verifier, releaseKeysPEM: env.keysPEM}
 }
 
 type fakeService struct {

@@ -59,12 +59,12 @@ To select a release explicitly:
 sudo runeconsole update --version v1.1.0
 ```
 
-The command verifies the release archive against `SHA256SUMS`, checks the
-candidate binary's reported version, creates the state snapshot, atomically
-replaces the installed binary, and starts the service. If startup or the health
-check fails, it restores the previous binary and pre-update state before
-restarting the old version. Downgrades and forced state replacement are not
-supported.
+The command verifies the release signature on `SHA256SUMS`, then the release
+archive against `SHA256SUMS`, checks the candidate binary's reported version,
+creates the state snapshot, atomically replaces the installed binary, and
+starts the service. If startup or the health check fails, it restores the
+previous binary and pre-update state before restarting the old version.
+Downgrades and forced state replacement are not supported.
 
 Successful updates print the exact snapshot directory. Snapshots are not
 deleted automatically.
@@ -77,16 +77,17 @@ rollback without these markers.
 
 ## Air-gapped server
 
-On a connected machine, download `SHA256SUMS` and the archive matching the
-server from the same GitHub Release. For example:
+On a connected machine, download `SHA256SUMS`, `SHA256SUMS.sig`, and the
+archive matching the server from the same GitHub Release. For example:
 
 ```text
 runeconsole_v1.1.0_linux_amd64.tar.gz
 SHA256SUMS
+SHA256SUMS.sig
 ```
 
-Transfer both files into the internal network, then run the same verification
-and update flow with local inputs:
+Transfer all three files into the internal network, then run the same
+verification and update flow with local inputs:
 
 ```sh
 runeconsole update --check \
@@ -99,6 +100,14 @@ sudo runeconsole update \
   --archive /media/runeconsole_v1.1.0_linux_amd64.tar.gz \
   --checksums /media/SHA256SUMS
 ```
+
+Updates require a `SHA256SUMS` signed with a CryptoLab release key; an
+invalid signature always stops the update. Offline updates read the signature
+from `<checksums>.sig` (for example `/media/SHA256SUMS.sig`) or from
+`--signature <path>`. For a release published before signing existed, which has
+no `.sig`, pass `--allow-unsigned` to proceed with a warning; the console's
+web update prompt has no such override. The installer behaves the same way:
+`RUNECONSOLE_ALLOW_UNSIGNED=1` allows only a missing signature.
 
 ## Preparing a release
 
@@ -114,9 +123,11 @@ immediately before publication.
 
 Push a canonical `vMAJOR.MINOR.PATCH` tag. The tag workflow builds three
 platform archives (`linux/amd64`, `linux/arm64`, and `darwin/arm64`) plus
-`SHA256SUMS`, then creates the GitHub Release only after all artifacts are
-ready. Do not create or publish the Release manually, and do not announce it
-until the workflow has passed. Manual workflow runs are build-only dry runs.
+`SHA256SUMS`, creates a draft GitHub Release, signs `SHA256SUMS` in a job that
+waits for approval in the `release-signing` environment, and publishes the
+release only after `SHA256SUMS.sig` is attached. Do not create or publish the
+Release manually, and do not announce it until the workflow has passed. Manual
+workflow runs are build-only dry runs.
 
 The repository currently contains older public internal-test releases. Treat
 `v1.0.0` as the first production release operationally; its release note is

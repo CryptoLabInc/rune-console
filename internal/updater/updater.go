@@ -39,7 +39,12 @@ type Release struct {
 	Version       string
 	ArchivePath   string
 	ChecksumsPath string
-	Cleanup       func()
+	// SignaturePath is the detached SHA256SUMS signature, or empty when the
+	// release has none. SignatureOrigin names where it was (or would have
+	// been) found, for error messages.
+	SignaturePath   string
+	SignatureOrigin string
+	Cleanup         func()
 }
 
 // ReleaseSource resolves a requested version (empty means latest) and makes
@@ -105,6 +110,16 @@ type Engine struct {
 	Health   HealthChecker
 	Locker   Locker
 	Verifier CandidateVerifier
+	// AllowUnsigned permits a release whose SHA256SUMS signature is absent.
+	// A present but invalid signature is always rejected.
+	AllowUnsigned bool
+	// Warn receives security warnings; nil writes them to stderr.
+	Warn func(string)
+
+	// releaseKeysPEM overrides the built-in release keys in tests.
+	releaseKeysPEM []byte
+	// afterSignatureCheck is a test hook run right after the signature check.
+	afterSignatureCheck func()
 }
 
 func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
@@ -186,7 +201,15 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 		return result, fmt.Errorf("%w (%s is older than %s)", ErrDowngrade, target, current)
 	}
 
-	verifiedDir, verifiedArchive, err := StageVerifiedArchive(release.ArchivePath, release.ChecksumsPath)
+	sumsDir, sumsPath, err := e.stageSignedChecksums(release)
+	if err != nil {
+		return result, err
+	}
+	defer removePrivateTree(sumsDir)
+	if e.afterSignatureCheck != nil {
+		e.afterSignatureCheck()
+	}
+	verifiedDir, verifiedArchive, err := StageVerifiedArchive(release.ArchivePath, sumsPath)
 	if err != nil {
 		return result, err
 	}

@@ -56,7 +56,7 @@ less install.sh
 sudo bash install.sh --target local
 ```
 
-The installer downloads a release binary, verifies its checksum, creates the service account and TLS material, writes `runeconsole.conf`, and registers a systemd or launchd service. First boot also generates the FHE key set and can take about a minute.
+The installer downloads a release binary, verifies the signature on `SHA256SUMS` and the binary checksum, creates the service account and TLS material, writes `runeconsole.conf`, and registers a systemd or launchd service. First boot also generates the FHE key set and can take about a minute.
 
 When installation finishes:
 

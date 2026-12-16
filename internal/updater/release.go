@@ -29,10 +29,12 @@ const (
 
 // LocalSource is used for air-gapped updates. The command layer requires all
 // three offline flags together; this type repeats the validation for callers
-// outside Cobra.
+// outside Cobra. SignaturePath defaults to ChecksumsPath + ".sig"; an
+// explicitly named signature file must exist.
 type LocalSource struct {
 	ArchivePath   string
 	ChecksumsPath string
+	SignaturePath string
 	Version       string
 }
 
@@ -53,7 +55,21 @@ func (s LocalSource) Resolve(_ context.Context, requested, _, _ string) (Release
 			return Release{}, errors.New("offline version does not match requested version")
 		}
 	}
-	return Release{Version: s.Version, ArchivePath: s.ArchivePath, ChecksumsPath: s.ChecksumsPath}, nil
+	release := Release{Version: s.Version, ArchivePath: s.ArchivePath, ChecksumsPath: s.ChecksumsPath}
+	if s.SignaturePath != "" {
+		if _, err := os.Lstat(s.SignaturePath); err != nil {
+			return Release{}, fmt.Errorf("offline SHA256SUMS signature not found: %s", s.SignaturePath)
+		}
+		release.SignaturePath, release.SignatureOrigin = s.SignaturePath, s.SignaturePath
+		return release, nil
+	}
+	release.SignatureOrigin = s.ChecksumsPath + ".sig"
+	if _, err := os.Lstat(release.SignatureOrigin); err == nil {
+		release.SignaturePath = release.SignatureOrigin
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Release{}, fmt.Errorf("inspect offline SHA256SUMS signature %s failed", release.SignatureOrigin)
+	}
+	return release, nil
 }
 
 type GitHubSource struct {
@@ -155,13 +171,28 @@ func (s GitHubSource) Resolve(ctx context.Context, requested, goos, goarch strin
 		cleanup()
 		return Release{}, fmt.Errorf("download release checksums: %w", err)
 	}
+	// Only a 404 counts as "no signature"; the engine decides whether an
+	// unsigned release may proceed. Any other failure aborts.
+	signatureURL := base + "/SHA256SUMS.sig"
+	signaturePath := filepath.Join(dir, "SHA256SUMS.sig")
+	if err := downloadFile(ctx, client, signatureURL, signaturePath, maxSignatureBytes); err != nil {
+		if !errors.Is(err, errHTTPNotFound) {
+			cleanup()
+			return Release{}, fmt.Errorf("download release checksums signature: %w", err)
+		}
+		signaturePath = ""
+	}
 	return Release{
-		Version:       version,
-		ArchivePath:   archivePath,
-		ChecksumsPath: checksumsPath,
-		Cleanup:       cleanup,
+		Version:         version,
+		ArchivePath:     archivePath,
+		ChecksumsPath:   checksumsPath,
+		SignaturePath:   signaturePath,
+		SignatureOrigin: signatureURL,
+		Cleanup:         cleanup,
 	}, nil
 }
+
+var errHTTPNotFound = errors.New("server returned HTTP 404")
 
 func ValidatePlatform(goos, goarch string) error {
 	if (goos == "linux" && (goarch == "amd64" || goarch == "arm64")) || (goos == "darwin" && goarch == "arm64") {
@@ -213,6 +244,9 @@ func downloadFile(ctx context.Context, client *http.Client, endpoint, destinatio
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errHTTPNotFound
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("server returned HTTP %d", resp.StatusCode)
 	}
